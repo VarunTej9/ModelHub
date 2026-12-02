@@ -11,6 +11,9 @@ using ModelHub.Application.Interfaces;
 using ModelHub.Infrastructure.Authentication;
 using ModelHub.Infrastructure.DependencyInjection;
 using ModelHub.Api.Authorization;
+using ModelHub.Api.DependencyInjection;
+using ModelHub.Api.Middleware;
+
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -126,6 +129,7 @@ builder.Services.AddAuthorization(options =>
 });
 
 builder.Services.AddUserManagement();
+builder.Services.AddInvestmentModelCreation();
 
 
 var app = builder.Build();
@@ -175,6 +179,7 @@ app.UseStatusCodePages(async statusCodeContext =>
     await context.Response.WriteAsJsonAsync(response);
 });
 
+app.UseMiddleware<InvestmentModelCreationExceptionMiddleware>();
 app.UseUserManagementErrors();
 app.UseAuthentication();
 app.UseAuthorization();
