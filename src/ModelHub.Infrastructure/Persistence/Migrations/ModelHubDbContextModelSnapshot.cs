@@ -70,10 +70,22 @@ namespace ModelHub.Infrastructure.Persistence.Migrations
                         .HasMaxLength(4000)
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("Name")
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true);
+
+                    b.Property<string>("NameValue")
                         .IsRequired()
                         .HasMaxLength(200)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("TEXT")
+                        .HasColumnName("Name")
+                        .UseCollation("NOCASE");
+
+                    b.Property<int>("RiskLevel")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(2);
 
                     b.Property<int>("Status")
                         .HasColumnType("INTEGER");
@@ -83,7 +95,12 @@ namespace ModelHub.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("InvestmentModels");
+                    b.HasIndex("NameValue")
+                        .IsUnique()
+                        .HasDatabaseName("UX_InvestmentModels_ActiveName")
+                        .HasFilter("\"IsActive\" = 1");
+
+                    b.ToTable("InvestmentModels", (string)null);
                 });
 #pragma warning restore 612, 618
         }

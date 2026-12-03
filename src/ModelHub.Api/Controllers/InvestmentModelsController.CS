@@ -14,54 +14,6 @@ namespace ModelHub.Api.Controllers;
 [Route("api/investment-models")]
 public sealed class InvestmentModelsController(ModelHubDbContext dbContext) : ControllerBase
 {
-    [HttpPost]
-    [Authorize(Policy = "AnalystOnly")]
-    public async Task<ActionResult<InvestmentModelResponse>> CreateModel(CreateInvestmentModelRequest request, CancellationToken cancellationToken)
-    {
-        var userId = GetCurrentUserId();
-
-        if (userId is null)
-        {
-            return Unauthorized();
-        }
-
-        if (string.IsNullOrWhiteSpace(request.Name))
-        {
-            return BadRequest(new
-            {
-                message = "Model name is required."
-            });
-        }
-
-        var riskLevel = Enum.Parse<RiskLevel>(
-            request.RiskLevel,
-            ignoreCase: false);
-
-        var model = new InvestmentModel(
-            request.Name.Trim(),
-            request.Description,
-            riskLevel,
-            userId.Value);
-
-
-        dbContext.InvestmentModels.Add(model);
-
-        try
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException ex)
-        {
-            Console.WriteLine(ex.ToString());
-            throw;
-        }
-
-
-        return CreatedAtAction(
-            nameof(GetModelById),
-            new { id = model.Id },
-            ToResponse(model));
-    }
 
     [HttpGet("{id:int}")]
     [Authorize]
