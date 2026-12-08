@@ -10,7 +10,7 @@ public sealed class InvestmentModel
 {
     private InvestmentModel()
     {
-        // Required by Entity Framework Core.
+        // Used by Entity Framework Core.
     }
 
     public InvestmentModel(
@@ -19,93 +19,101 @@ public sealed class InvestmentModel
         RiskLevel riskLevel,
         int createdByUserId)
     {
-        var validatedName = ModelName.Create(name);
+        NameValue = ModelName.Create(name);
+        Description = ValidateAndNormalizeDescription(description);
 
-        ValidateDescription(description);
-        ValidateRiskLevel(riskLevel);
+        if (!Enum.IsDefined(riskLevel))
+        {
+            throw InvalidField(
+                nameof(RiskLevel),
+                "Risk level must be Low, Medium, or High.");
+        }
 
         if (createdByUserId <= 0)
         {
-            throw new ValidationException(
-                "Validation failed.",
-                new Dictionary<string, string[]>
-                {
-                    ["CreatedByUserId"] = new[]
-                    {
-                        "A valid creator is required."
-                    }
-                });
+            throw InvalidField(
+                nameof(CreatedByUserId),
+                "A valid creator is required.");
         }
 
-        NameValue = validatedName;
-        Description = NormalizeDescription(description);
         RiskLevel = riskLevel;
-
-        // The caller cannot choose the initial status.
-        Status = ModelStatus.Draft;
-
-        IsActive = true;
         CreatedByUserId = createdByUserId;
-
-        var now = DateTime.UtcNow;
-
-        CreatedUtc = now;
-        UpdatedUtc = now;
+        Status = ModelStatus.Draft;
+        IsActive = true;
+        CreatedUtc = UpdatedUtc = DateTime.UtcNow;
     }
 
     public int Id { get; private set; }
-
     public ModelName NameValue { get; private set; } = null!;
-
-    // Preserves the string property used by existing response mapping.
     public string Name => NameValue.Value;
-
     public string? Description { get; private set; }
-
     public RiskLevel RiskLevel { get; private set; }
-
     public ModelStatus Status { get; private set; }
-
     public bool IsActive { get; private set; }
-
     public int CreatedByUserId { get; private set; }
-
     public DateTime CreatedUtc { get; private set; }
-
     public DateTime UpdatedUtc { get; private set; }
 
-    public void UpdateDraft(
-        string name,
-        string? description)
-    {
-        UpdateDraft(name, description, RiskLevel);
-    }
+    public int? LastMaintainedByUserId { get; private set; }
+    public DateTime? DeletedUtc { get; private set; }
+    public int? DeletedByUserId { get; private set; }
 
-    public void UpdateDraft(
-        string name,
-        string? description,
-        RiskLevel riskLevel)
+    public void UpdateDraft(string name, string? description, int userId)
     {
         EnsureActive();
 
-        if (Status is not (ModelStatus.Draft or ModelStatus.Rejected))
+        if (Status == ModelStatus.Rejected)
         {
             throw new BusinessRuleException(
-                "Only draft or rejected models can be updated.");
+                "Return the rejected model to Draft before updating it.");
         }
 
-        // Validate everything before changing state.
-        var validatedName = ModelName.Create(name);
+        if (Status != ModelStatus.Draft)
+        {
+            throw new BusinessRuleException(
+                $"Cannot update a {Status} model. Only Draft models can be updated.");
+        }
 
-        ValidateDescription(description);
-        ValidateRiskLevel(riskLevel);
+        var validatedName = ModelName.Create(name);
+        var validatedDescription = ValidateAndNormalizeDescription(description);
 
         NameValue = validatedName;
-        Description = NormalizeDescription(description);
-        RiskLevel = riskLevel;
-        Status = ModelStatus.Draft;
+        Description = validatedDescription;
+        LastMaintainedByUserId = userId;
+        UpdatedUtc = DateTime.UtcNow;
+    }
 
-        Touch();
+    public void ReturnToDraft(int userId)
+    {
+        EnsureActive();
+
+        if (Status != ModelStatus.Rejected)
+        {
+            throw new BusinessRuleException(
+                "Only Rejected models can be returned to Draft.");
+        }
+
+        Status = ModelStatus.Draft;
+        LastMaintainedByUserId = userId;
+        UpdatedUtc = DateTime.UtcNow;
+    }
+
+    public void SoftDelete(int userId)
+    {
+        EnsureActive();
+
+        if (Status != ModelStatus.Draft)
+        {
+            throw new BusinessRuleException(
+                $"Cannot delete a {Status} model. Only Draft models can be deleted.");
+        }
+
+        var now = DateTime.UtcNow;
+        IsActive = false;
+        DeletedUtc = now;
+        DeletedByUserId = userId;
+        LastMaintainedByUserId = userId;
+        UpdatedUtc = now;
     }
 
     public void Submit()
@@ -115,54 +123,29 @@ public sealed class InvestmentModel
         if (Status is not (ModelStatus.Draft or ModelStatus.Rejected))
         {
             throw new BusinessRuleException(
-                "Only draft or rejected models can be submitted.");
+                "Only Draft or Rejected models can be submitted.");
         }
 
         Status = ModelStatus.Submitted;
-
-        Touch();
+        UpdatedUtc = DateTime.UtcNow;
     }
 
-    public void Approve()
+    public void Approve() => Review(ModelStatus.Approved);
+
+    public void Reject() => Review(ModelStatus.Rejected);
+
+    private void Review(ModelStatus nextStatus)
     {
         EnsureActive();
 
         if (Status != ModelStatus.Submitted)
         {
             throw new BusinessRuleException(
-                "Only submitted models can be approved.");
+                "Only Submitted models can be reviewed.");
         }
 
-        Status = ModelStatus.Approved;
-
-        Touch();
-    }
-
-    public void Reject()
-    {
-        EnsureActive();
-
-        if (Status != ModelStatus.Submitted)
-        {
-            throw new BusinessRuleException(
-                "Only submitted models can be rejected.");
-        }
-
-        Status = ModelStatus.Rejected;
-
-        Touch();
-    }
-
-    public void Deactivate()
-    {
-        if (!IsActive)
-        {
-            return;
-        }
-
-        IsActive = false;
-
-        Touch();
+        Status = nextStatus;
+        UpdatedUtc = DateTime.UtcNow;
     }
 
     private void EnsureActive()
@@ -170,51 +153,24 @@ public sealed class InvestmentModel
         if (!IsActive)
         {
             throw new BusinessRuleException(
-                "Inactive models cannot be changed.");
+                "A deleted model cannot be changed.");
         }
     }
 
-    private void Touch()
-    {
-        UpdatedUtc = DateTime.UtcNow;
-    }
-
-    private static void ValidateDescription(string? description)
+    private static string? ValidateAndNormalizeDescription(string? description)
     {
         if (description is not null && description.Length > 4000)
         {
-            throw new ValidationException(
-                "Validation failed.",
-                new Dictionary<string, string[]>
-                {
-                    ["Description"] = new[]
-                    {
-                        "Description cannot exceed 4000 characters."
-                    }
-                });
+            throw InvalidField(
+                nameof(Description),
+                "Description cannot exceed 4000 characters.");
         }
+
+        return string.IsNullOrWhiteSpace(description) ? null : description.Trim();
     }
 
-    private static void ValidateRiskLevel(RiskLevel riskLevel)
-    {
-        if (!Enum.IsDefined(typeof(RiskLevel), riskLevel))
-        {
-            throw new ValidationException(
-                "Validation failed.",
-                new Dictionary<string, string[]>
-                {
-                    ["RiskLevel"] = new[]
-                    {
-                        "Risk level must be Low, Medium, or High."
-                    }
-                });
-        }
-    }
-
-    private static string? NormalizeDescription(string? description)
-    {
-        return string.IsNullOrWhiteSpace(description)
-            ? null
-            : description.Trim();
-    }
+    private static ValidationException InvalidField(string field, string message) =>
+        new(
+            "Validation failed.",
+            new Dictionary<string, string[]> { [field] = new[] { message } });
 }

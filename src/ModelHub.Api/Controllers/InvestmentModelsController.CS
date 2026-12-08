@@ -83,7 +83,9 @@ public sealed class InvestmentModelsController(ModelHubDbContext dbContext) : Co
 
         model.UpdateDraft(
             request.Name.Trim(),
-            request.Description);
+            request.Description,
+            userId.Value);
+
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
