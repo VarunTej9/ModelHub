@@ -61,5 +61,16 @@ public sealed class InvestmentModelConfiguration
 
         builder.Property(model => model.UpdatedUtc)
             .IsRequired();
+        builder.HasQueryFilter(model => model.IsActive);
+
+        builder.Property(model => model.LastMaintainedByUserId);
+        builder.Property(model => model.DeletedUtc);
+        builder.Property(model => model.DeletedByUserId);
+
+        // Reject a save if another request changed the model after it was loaded.
+        builder.Property(model => model.IsActive).IsConcurrencyToken();
+        builder.Property(model => model.Status).IsConcurrencyToken();
+        builder.Property(model => model.UpdatedUtc).IsConcurrencyToken();
+
     }
 }
