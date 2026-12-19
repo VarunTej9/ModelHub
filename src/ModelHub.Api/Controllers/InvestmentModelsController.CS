@@ -1,266 +1,199 @@
-﻿using System.IdentityModel.Tokens.Jwt;
+﻿using System;
+using System.Collections.Generic;
+using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using ModelHub.Application.Contracts;
 using ModelHub.Domain.Entities;
-using ModelHub.Domain.Models;
+using ModelHub.Domain.Exceptions;
 using ModelHub.Infrastructure.Persistence;
+using DomainValidationException = ModelHub.Domain.Exceptions.ValidationException;
 
 namespace ModelHub.Api.Controllers;
 
 [ApiController]
 [Route("api/investment-models")]
-public sealed class InvestmentModelsController(ModelHubDbContext dbContext) : ControllerBase
+public sealed class InvestmentModelsController : ControllerBase
 {
+    private readonly ModelHubDbContext _db;
+
+    public InvestmentModelsController(ModelHubDbContext db)
+    {
+        _db = db;
+    }
 
     [HttpGet("{id:int}")]
     [Authorize]
-    public async Task<ActionResult<InvestmentModelResponse>> GetModelById(
+    public async Task<IActionResult> GetById(
         int id,
         CancellationToken cancellationToken)
     {
-        var model = await dbContext.InvestmentModels
+        var model = await _db.InvestmentModels
             .AsNoTracking()
-            .SingleOrDefaultAsync(
-                x => x.Id == id,
-                cancellationToken);
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
 
-        if (model is null)
-        {
-            return NotFound();
-        }
-
-        return Ok(ToResponse(model));
+        return model is null ? NotFound() : Ok(ToResponse(model));
     }
 
     [HttpPut("{id:int}")]
     [Authorize(Policy = "AnalystOnly")]
-    public async Task<ActionResult<InvestmentModelResponse>> UpdateModel(
+    public Task<IActionResult> Update(
         int id,
-        UpdateInvestmentModelRequest request,
-        CancellationToken cancellationToken)
-    {
-        var userId = GetCurrentUserId();
+        [FromBody] UpdateInvestmentModelRequest request,
+        CancellationToken cancellationToken) =>
+        ApplyAnalystChangeAsync(
+            id,
+            (model, userId) =>
+                model.UpdateDraft(request.Name, request.Description, userId),
+            cancellationToken);
 
-        if (userId is null)
-        {
-            return Unauthorized();
-        }
-
-        if (string.IsNullOrWhiteSpace(request.Name))
-        {
-            return BadRequest(new
-            {
-                message = "Model name is required."
-            });
-        }
-
-        var model = await dbContext.InvestmentModels
-            .SingleOrDefaultAsync(
-                x => x.Id == id,
-                cancellationToken);
-
-        if (model is null)
-        {
-            return NotFound();
-        }
-
-        if (model.CreatedByUserId != userId.Value)
-        {
-            return Forbid();
-        }
-
-        if (model.Status is not
-            (ModelStatus.Draft or ModelStatus.Rejected))
-        {
-            return Conflict(new
-            {
-                message = "Only draft or rejected models can be updated."
-            });
-        }
-
-        model.UpdateDraft(
-            request.Name.Trim(),
-            request.Description,
-            userId.Value);
-
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return Ok(ToResponse(model));
-    }
+    [HttpPost("{id:int}/return-to-draft")]
+    [Authorize(Policy = "AnalystOnly")]
+    public Task<IActionResult> ReturnToDraft(
+        int id,
+        CancellationToken cancellationToken) =>
+        ApplyAnalystChangeAsync(
+            id,
+            (model, userId) => model.ReturnToDraft(userId),
+            cancellationToken);
 
     [HttpDelete("{id:int}")]
     [Authorize(Policy = "AnalystOnly")]
-    public async Task<IActionResult> DeleteModel(
+    public Task<IActionResult> Delete(
         int id,
-        CancellationToken cancellationToken)
-    {
-        var userId = GetCurrentUserId();
-
-        if (userId is null)
-        {
-            return Unauthorized();
-        }
-
-        var model = await dbContext.InvestmentModels
-            .SingleOrDefaultAsync(
-                x => x.Id == id,
-                cancellationToken);
-
-        if (model is null)
-        {
-            return NotFound();
-        }
-
-        if (model.CreatedByUserId != userId.Value)
-        {
-            return Forbid();
-        }
-
-        if (model.Status is not
-            (ModelStatus.Draft or ModelStatus.Rejected))
-        {
-            return Conflict(new
-            {
-                message = "Only draft or rejected models can be deleted."
-            });
-        }
-
-        dbContext.InvestmentModels.Remove(model);
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return NoContent();
-    }
+        CancellationToken cancellationToken) =>
+        ApplyAnalystChangeAsync(
+            id,
+            (model, userId) => model.SoftDelete(userId),
+            cancellationToken,
+            returnNoContent: true);
 
     [HttpPost("{id:int}/submit")]
     [Authorize(Policy = "AnalystOnly")]
-    public async Task<ActionResult<InvestmentModelResponse>> SubmitModel(
+    public Task<IActionResult> Submit(
         int id,
-        CancellationToken cancellationToken)
-    {
-        var userId = GetCurrentUserId();
+        CancellationToken cancellationToken) =>
+        ApplyAnalystChangeAsync(
+            id,
+            (model, _) => model.Submit(),
+            cancellationToken);
 
-        if (userId is null)
+    [HttpPost("{id:int}/approve")]
+    [Authorize(Policy = "ReviewerOnly")]
+    public Task<IActionResult> Approve(
+        int id,
+        CancellationToken cancellationToken) =>
+        ApplyChangeAsync(
+            id, model => model.Approve(), cancellationToken);
+
+    [HttpPost("{id:int}/reject")]
+    [Authorize(Policy = "ReviewerOnly")]
+    public Task<IActionResult> Reject(
+        int id,
+        CancellationToken cancellationToken) =>
+        ApplyChangeAsync(
+            id, model => model.Reject(), cancellationToken);
+
+    private async Task<IActionResult> ApplyAnalystChangeAsync(
+        int id,
+        Action<InvestmentModel, int> change,
+        CancellationToken cancellationToken,
+        bool returnNoContent = false)
+    {
+        var claim = User.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+
+        if (!int.TryParse(claim, out var userId) || userId <= 0)
         {
             return Unauthorized();
         }
 
-        var model = await dbContext.InvestmentModels
-            .SingleOrDefaultAsync(
-                x => x.Id == id,
-                cancellationToken);
+        return await ApplyChangeAsync(
+            id,
+            model => change(model, userId),
+            cancellationToken,
+            ownerId: userId,
+            returnNoContent: returnNoContent);
+    }
+
+    private async Task<IActionResult> ApplyChangeAsync(
+        int id,
+        Action<InvestmentModel> change,
+        CancellationToken cancellationToken,
+        int? ownerId = null,
+        bool returnNoContent = false)
+    {
+        var model = await _db.InvestmentModels
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
 
         if (model is null)
         {
             return NotFound();
         }
 
-        if (model.CreatedByUserId != userId.Value)
+        if (ownerId.HasValue && model.CreatedByUserId != ownerId.Value)
         {
             return Forbid();
         }
 
-        if (model.Status is not
-            (ModelStatus.Draft or ModelStatus.Rejected))
+        try
         {
-            return Conflict(new
+            change(model);
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DomainValidationException exception)
+        {
+            foreach (var field in exception.Errors)
             {
-                message = "Only draft or rejected models can be submitted."
-            });
+                foreach (var message in field.Value)
+                {
+                    ModelState.AddModelError(field.Key, message);
+                }
+            }
+
+            return ValidationProblem(ModelState);
         }
-
-        model.Submit();
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return Ok(ToResponse(model));
-    }
-
-    [HttpPost("{id:int}/approve")]
-    [Authorize(Policy = "ReviewerOnly")]
-    public async Task<ActionResult<InvestmentModelResponse>> ApproveModel(
-        int id,
-        CancellationToken cancellationToken)
-    {
-        var model = await dbContext.InvestmentModels
-            .SingleOrDefaultAsync(
-                x => x.Id == id,
-                cancellationToken);
-
-        if (model is null)
+        catch (BusinessRuleException exception)
         {
-            return NotFound();
+            return Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Model state does not allow this action.",
+                detail: exception.Message);
         }
-
-        if (model.Status != ModelStatus.Submitted)
+        catch (DbUpdateConcurrencyException)
         {
-            return Conflict(new
+            return Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "The model changed while your request was running.",
+                detail: "Reload the model and retry if the action is still allowed.");
+        }
+        catch (DbUpdateException exception) when (
+            exception.InnerException is SqliteException
             {
-                message = "Only submitted models can be approved."
-            });
-        }
-
-        model.Approve();
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return Ok(ToResponse(model));
-    }
-
-    [HttpPost("{id:int}/reject")]
-    [Authorize(Policy = "ReviewerOnly")]
-    public async Task<ActionResult<InvestmentModelResponse>> RejectModel(
-        int id,
-        CancellationToken cancellationToken)
-    {
-        var model = await dbContext.InvestmentModels
-            .SingleOrDefaultAsync(
-                x => x.Id == id,
-                cancellationToken);
-
-        if (model is null)
+                SqliteExtendedErrorCode: 2067
+            } sqliteException
+            && sqliteException.Message.Contains(
+                "InvestmentModels.Name", StringComparison.OrdinalIgnoreCase))
         {
-            return NotFound();
+            return Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "An active model with this name already exists.");
         }
 
-        if (model.Status != ModelStatus.Submitted)
-        {
-            return Conflict(new
-            {
-                message = "Only submitted models can be rejected."
-            });
-        }
-
-        model.Reject();
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return Ok(ToResponse(model));
+        return returnNoContent ? NoContent() : Ok(ToResponse(model));
     }
 
-    private int? GetCurrentUserId()
-    {
-        var value =
-            User.FindFirstValue(ClaimTypes.NameIdentifier)
-            ?? User.FindFirstValue(JwtRegisteredClaimNames.Sub);
-
-        return int.TryParse(value, out var userId)
-            ? userId
-            : null;
-    }
-
-    private static InvestmentModelResponse ToResponse(
-        InvestmentModel model)
-    {
-        return new InvestmentModelResponse(
+    private static InvestmentModelResponse ToResponse(InvestmentModel model) =>
+        new(
             model.Id,
             model.Name,
             model.Description,
             model.Status,
             model.CreatedByUserId);
-    }
 }
