@@ -4,23 +4,41 @@ using ModelHub.Domain.Models;
 
 namespace ModelHub.Application.Contracts;
 
-public sealed record CreateInvestmentModelRequest(
-    [property: Required(ErrorMessage = "Model name is required.")]
-    [property: StringLength(
+public sealed class CreateInvestmentModelRequest
+{
+    // Used when ASP.NET Core reads the Swagger JSON.
+    public CreateInvestmentModelRequest()
+    {
+    }
+
+    // Keeps existing code and tests that call the three-argument constructor.
+    public CreateInvestmentModelRequest(
+        string Name,
+        string? Description,
+        string RiskLevel)
+    {
+        this.Name = Name;
+        this.Description = Description;
+        this.RiskLevel = RiskLevel;
+    }
+
+    [Required(ErrorMessage = "Model name is required.")]
+    [StringLength(
         200,
         ErrorMessage = "Model name cannot exceed 200 characters.")]
-    string Name,
+    public string Name { get; init; } = string.Empty;
 
-    [property: StringLength(
+    [StringLength(
         4000,
         ErrorMessage = "Description cannot exceed 4000 characters.")]
-    string? Description,
+    public string? Description { get; init; }
 
-    [property: Required(ErrorMessage = "Risk level is required.")]
-    [property: RegularExpression(
+    [Required(ErrorMessage = "Risk level is required.")]
+    [RegularExpression(
         "^(Low|Medium|High)$",
         ErrorMessage = "Risk level must be Low, Medium, or High.")]
-    string RiskLevel);
+    public string RiskLevel { get; init; } = string.Empty;
+}
 
 public sealed record UpdateInvestmentModelRequest(
     string Name,
