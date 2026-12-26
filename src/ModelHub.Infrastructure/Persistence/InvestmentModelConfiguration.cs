@@ -72,5 +72,15 @@ public sealed class InvestmentModelConfiguration
         builder.Property(model => model.Status).IsConcurrencyToken();
         builder.Property(model => model.UpdatedUtc).IsConcurrencyToken();
 
+        builder.HasMany(model => model.Securities)
+    .WithOne()
+    .HasForeignKey(item => item.InvestmentModelId)
+    .OnDelete(DeleteBehavior.Restrict);
+
+        builder.Navigation(model => model.Securities)
+            .HasField("_securities")
+            .UsePropertyAccessMode(PropertyAccessMode.Field);
+
+
     }
 }

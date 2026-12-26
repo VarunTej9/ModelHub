@@ -6,7 +6,7 @@ using ModelHub.Domain.ValueObjects;
 
 namespace ModelHub.Domain.Entities;
 
-public sealed class InvestmentModel
+public sealed partial class InvestmentModel
 {
     private InvestmentModel()
     {

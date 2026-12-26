@@ -18,6 +18,7 @@ public sealed class ModelHubDbContext : DbContext
 
     public DbSet<InvestmentModel> InvestmentModels =>
         Set<InvestmentModel>();
+    public DbSet<Security> Securities => Set<Security>();
 
     protected override void OnModelCreating(
         ModelBuilder modelBuilder)
@@ -50,6 +51,9 @@ public sealed class ModelHubDbContext : DbContext
 
         modelBuilder.ApplyConfiguration(
             new InvestmentModelConfiguration());
+        modelBuilder.ApplyConfiguration(new SecurityConfiguration());
+        modelBuilder.ApplyConfiguration(new ModelSecurityConfiguration());
+
     }
 
     public override int SaveChanges()
